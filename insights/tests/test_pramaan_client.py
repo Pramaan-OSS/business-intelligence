@@ -4,12 +4,14 @@ and injected transports. No live call, no frappe import, no network."""
 import importlib.util
 import json
 import os
+import sys
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlparse
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "pramaan.py"
+sys.path.insert(0, str(MODULE_PATH.parent.parent))
 SPEC = importlib.util.spec_from_file_location("pramaan", MODULE_PATH)
 pramaan = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pramaan)
@@ -31,11 +33,15 @@ def client(transport, key="test-key"):
 
 class FakeClientTests(unittest.TestCase):
     def setUp(self):
+        self.previous_fake = os.environ.get("PRAMAAN_FAKE")
         os.environ["PRAMAAN_FAKE"] = "1"
         self.c = pramaan.PramaanClient(api_key="test-key")
 
     def tearDown(self):
-        os.environ.pop("PRAMAAN_FAKE", None)
+        if self.previous_fake is None:
+            os.environ.pop("PRAMAAN_FAKE", None)
+        else:
+            os.environ["PRAMAAN_FAKE"] = self.previous_fake
 
     # @feature pramaan.client-contract
     def test_email_fixture_and_key_required(self):
@@ -256,6 +262,55 @@ class TransportTests(unittest.TestCase):
         out = c.call_workflow(url="https://example.com/hook", body={}, idempotency_key="k")
         self.assertEqual(out["status"], "succeeded")
         self.assertEqual(calls["n"], 2)
+
+
+class SignedWebhookContracts(unittest.TestCase):
+    def test_new_ids_success_refusal_and_unavailable(self):
+        from unittest.mock import patch
+        cases = {
+            "workflow.webhook.signing-policy.create": {"name": "Alerts"},
+            "workflow.webhook.signing-policy.delete": {"ref": "fixture-policy"},
+            "workflow.webhook.signed-call": {"url": "https://receiver.example.test", "payload": {}, "signaturePolicyRef": "fixture-policy", "eventId": "event-1"},
+        }
+        for capability, inputs in cases.items():
+            for mode in ("success", "refused", "unavailable", "uncertain"):
+                with self.subTest(capability=capability, mode=mode), patch.dict(os.environ, {"PRAMAAN_FAKE_WEBHOOK": mode}):
+                    c = pramaan.PramaanClient(api_key="fixture", transport=pramaan.PramaanClient._fake, sleep=lambda _: None)
+                    if mode == "success":
+                        result = c.call(capability, inputs, idempotency_key="fixture")
+                        self.assertIsInstance(result, dict)
+                        if capability.endswith("signed-call"):
+                            self.assertEqual(result["status"], "accepted")
+                    else:
+                        with self.assertRaises(pramaan.PramaanError) as error:
+                            c.call(capability, inputs, idempotency_key="fixture")
+                        self.assertEqual(error.exception.uncertain, mode == "uncertain")
+                        if mode == "unavailable":
+                            self.assertIn("not available yet", str(error.exception))
+
+    def test_payload_and_receiver_refused_before_dispatch(self):
+        valid = ("https://receiver.example.test", {}, "fixture-policy", "event-1")
+        self.assertEqual(pramaan.signed_webhook_inputs(*valid)["eventId"], "event-1")
+        for address in ("http://receiver.example.test", "https://user:pass@receiver.example.test", "https://receiver.example.test/#token"):
+            with self.assertRaises(pramaan.PramaanError):
+                pramaan.signed_webhook_inputs(address, {}, "policy", "event")
+        with self.assertRaises(pramaan.PramaanError):
+            pramaan.signed_webhook_inputs(valid[0], {"data": "x" * (1024 * 1024)}, "policy", "event")
+        with self.assertRaises(pramaan.PramaanError):
+            pramaan.signed_webhook_inputs(valid[0], {"data": float("nan")}, "policy", "event")
+
+    def test_pending_jobs_are_read_without_a_second_dispatch(self):
+        from unittest.mock import patch
+        calls = []
+        def transport(*args):
+            calls.append(args)
+            return pramaan.PramaanClient._fake(*args)
+        with patch.dict(os.environ, {"PRAMAAN_FAKE_WEBHOOK": "pending"}):
+            c = pramaan.PramaanClient(api_key="fixture", transport=transport, sleep=lambda _: None)
+            with self.assertRaises(pramaan.PramaanError) as error:
+                c.call("workflow.webhook.signed-call", {"eventId": "event-1"}, idempotency_key="key", max_polls=2)
+        self.assertTrue(error.exception.job_id)
+        self.assertEqual(sum(call[0] == "POST" for call in calls), 1)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,9 @@ def _refuse(message: str):
 @insights_whitelist(role="Insights Admin")
 def get_alert_delivery() -> dict:
     settings = _settings()
+    deliveries = frappe.get_all("Insights Webhook Delivery", fields=["name", "alert", "state", "creation"], order_by="creation desc", limit_page_length=20)
+    for delivery in deliveries:
+        delivery["alert_title"] = frappe.db.get_value("Insights Alert", delivery.alert, "title") or _("Unsaved or removed alert")
     return {
         "configured": get_client().configured,
         "connected": bool(settings.telegram_account_id),
@@ -32,6 +35,8 @@ def get_alert_delivery() -> dict:
         "notify_subscriber_id": settings.notify_subscriber_id or "",
         "workflow_webhook_url": settings.workflow_webhook_url or "",
         "accounts": [],
+        "signing_configured": bool(settings.get("webhook_signing_policy_ref")),
+        "deliveries": deliveries,
     }
 
 
@@ -89,14 +94,72 @@ def save_delivery_targets(notify_subscriber_id: str = "", workflow_webhook_url: 
     from urllib.parse import urlsplit
     notify_subscriber_id = notify_subscriber_id.strip()
     workflow_webhook_url = workflow_webhook_url.strip()
-    if len(notify_subscriber_id) > 140 or len(workflow_webhook_url) > 140:
-        frappe.throw("Delivery targets must be at most 140 characters.")
+    if len(notify_subscriber_id) > 140 or len(workflow_webhook_url) > 2048:
+        frappe.throw("The subscriber must be at most 140 characters and the receiver address at most 2048 characters.")
     if workflow_webhook_url:
         address = urlsplit(workflow_webhook_url)
-        if address.scheme != "https" or not address.hostname or address.username or address.password:
-            frappe.throw("Use the public https address of your connected workflow.")
-    settings = _settings()
-    settings.notify_subscriber_id = notify_subscriber_id
-    settings.workflow_webhook_url = workflow_webhook_url
-    settings.save()
-    return {"notify_subscriber_id": notify_subscriber_id, "workflow_webhook_url": workflow_webhook_url}
+        if address.scheme != "https" or not address.hostname or address.username or address.password or address.fragment:
+            frappe.throw("Use a public HTTPS receiver address without credentials or a fragment.")
+    with frappe.cache.lock('webhook-signing-policy-setup', timeout=60):
+        settings = _settings()
+        settings.notify_subscriber_id = notify_subscriber_id
+        settings.workflow_webhook_url = workflow_webhook_url
+        settings.save()
+        return {"notify_subscriber_id": notify_subscriber_id, "workflow_webhook_url": workflow_webhook_url}
+
+
+@insights_whitelist(role="Insights Admin", methods=["POST"])
+def create_webhook_signing_policy() -> dict:
+    import uuid
+    with frappe.cache.lock('webhook-signing-policy-setup', timeout=60):
+        settings = _settings()
+        if settings.get('webhook_signing_policy_ref'):
+            frappe.throw(_('A signing policy is already configured. Revoke it before creating another.'))
+        try:
+            result = get_client().call('workflow.webhook.signing-policy.create', {'name': 'Alert delivery'}, idempotency_key=str(uuid.uuid4()))
+        except PramaanError as error:
+            frappe.throw(str(error))
+        if not result.get('ref') or not result.get('secret'):
+            frappe.throw(_('The signing setup returned incomplete data. Check platform setup before trying again.'))
+        frappe.db.set_single_value('Insights Settings', 'webhook_signing_policy_ref', result['ref'])
+        frappe.db.commit()
+        # Secret is returned once, never saved or included in settings reads.
+        return {'secret': result['secret']}
+
+
+@insights_whitelist(role="Insights Admin", methods=["POST"])
+def revoke_webhook_signing_policy() -> dict:
+    import uuid
+    with frappe.cache.lock('webhook-signing-policy-setup', timeout=60):
+        policy = _settings().get('webhook_signing_policy_ref')
+        if not policy:
+            return {'deleted': True}
+        try:
+            result = get_client().call('workflow.webhook.signing-policy.delete', {'ref': policy}, idempotency_key=str(uuid.uuid4()))
+        except PramaanError as error:
+            frappe.throw(str(error))
+        if result.get('deleted') is not True:
+            frappe.throw(_('Revocation could not be confirmed.'))
+        frappe.db.set_single_value('Insights Settings', 'webhook_signing_policy_ref', '')
+        frappe.db.commit()
+        return {'deleted': True}
+
+
+@insights_whitelist(role="Insights Admin", methods=["POST"])
+def check_webhook_delivery(name: str) -> dict:
+    from insights.signed_webhooks import check_delivery
+    return {'state': check_delivery(name)}
+
+
+@insights_whitelist(role="Insights Admin", methods=["POST"])
+def review_webhook_delivery(name: str) -> dict:
+    with frappe.cache.lock('signed-webhook-status:' + name, timeout=30):
+        doc = frappe.get_doc('Insights Webhook Delivery', name)
+        if doc.state not in {'Uncertain', 'Prepared'}:
+            frappe.throw(_('Check the delivery before marking it reviewed.'))
+        frappe.db.set_value(doc.doctype, doc.name, {'state': 'Reviewed', 'reviewed_by': frappe.session.user})
+        if frappe.db.exists('Insights Alert', doc.alert):
+            from frappe.utils import now_datetime
+            frappe.db.set_value('Insights Alert', doc.alert, 'last_execution', now_datetime(), update_modified=False)
+        frappe.db.commit()
+    return {'state': 'Reviewed'}

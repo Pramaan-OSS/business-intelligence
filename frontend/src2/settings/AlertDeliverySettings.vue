@@ -6,6 +6,8 @@ import session from '../session'
 import SettingItem from './SettingItem.vue'
 
 type Delivery = {
+ signing_configured: boolean
+ deliveries: { name: string; alert: string; alert_title: string; state: string; creation: string }[]
 	configured: boolean
 	connected: boolean
 	channel_label: string
@@ -16,6 +18,8 @@ type Delivery = {
 
 const delivery = ref<Delivery>({
 	configured: false,
+ signing_configured: false,
+ deliveries: [],
 	connected: false,
 	channel_label: '',
 	notify_subscriber_id: '',
@@ -23,6 +27,23 @@ const delivery = ref<Delivery>({
 	accounts: [],
 })
 
+const signingSecret = ref('')
+const signingError = ref('')
+const signingBusy = ref(false)
+async function signingAction(action: 'create' | 'revoke') {
+ signingError.value = ''; signingSecret.value = ''; signingBusy.value = true
+ try {
+  const result = await call(`insights.api.alert_channels.${action === 'create' ? 'create' : 'revoke'}_webhook_signing_policy`) as { secret: string }
+  if (action === 'create') signingSecret.value = result.secret
+  await load()
+ } catch { signingError.value = __('Signed webhook setup is not available yet, or the request was refused.') }
+ finally { signingBusy.value = false }
+}
+async function checkDelivery(name: string, review = false) {
+ signingError.value = ''
+ try {await call(`insights.api.alert_channels.${review ? 'review' : 'check'}_webhook_delivery`, {name}); await load()}
+ catch {signingError.value = __('The delivery could not be checked or reviewed. Try again later.')}
+}
 const loading = ref(false)
 const connecting = ref(false)
 const pairing = ref<{ code: string; bot_username: string; instructions: string[] } | null>(null)
@@ -181,18 +202,20 @@ const canManage = computed(() => session.user.is_admin)
 		</SettingItem>
 
 		<SettingItem
-			:label="__('Workflow address')"
+			:label="__('Signed webhook receiver')"
+            wide-controls
 			:description="
 				__(
-					'The public https address of a workflow on your connected workflow account. Workflow alerts hand the payload there.',
+					'A public HTTPS receiver for signed alert payloads. Not yet live-verified. HTTP acceptance does not confirm signature verification or downstream work.',
 				)
 			"
 		>
 			<div class="flex w-full flex-col items-end gap-2">
 				<FormControl
-					class="w-96"
+					class="w-full"
 					type="text"
 					v-model="workflowUrl"
+                    :aria-label="__('Signed webhook receiver')"
 					:placeholder="__('https://…')"
 					:disabled="!delivery.configured"
 				/>
@@ -205,5 +228,27 @@ const canManage = computed(() => session.user.is_admin)
 				/>
 			</div>
 		</SettingItem>
+        <SettingItem wide-controls :label="__('Webhook signing')" :description="__('Save the secret at your receiver before sending alerts. Revoking a policy cannot recall an event already dispatched.')">
+            <div class="w-full min-w-0 space-y-3">
+                <Button v-if="!delivery.signing_configured" :label="__('Create signing policy')" :loading="signingBusy" :disabled="!canManage || !delivery.configured" @click="signingAction('create')" />
+                <Button v-else :label="__('Revoke signing policy')" :loading="signingBusy" :disabled="!canManage" @click="signingAction('revoke')" />
+                <div v-if="signingSecret" class="rounded border p-4">
+                    <p>{{ __('Shown once. Copy this secret to your receiver now; it cannot be retrieved again.') }}</p>
+                    <label for="webhook-signing-secret">{{ __('Signing secret') }}</label>
+                    <input id="webhook-signing-secret" :value="signingSecret" readonly class="w-full rounded border p-2 font-mono" autocomplete="off">
+                    <Button :label="__('Hide secret')" @click="signingSecret = ''" />
+                </div>
+                <p role="alert">{{ signingError }}</p>
+            </div>
+        </SettingItem>
+        <section v-if="delivery.deliveries?.length" class="space-y-3">
+            <h2>{{ __('Recent signed deliveries') }}</h2>
+            <p>{{ __('Pending or uncertain deliveries are never sent again automatically. Check your receiver before marking an uncertain delivery reviewed. This only allows future windows; it does not resend this event.') }}</p>
+            <div v-for="item in delivery.deliveries" :key="item.name" class="flex flex-wrap items-center gap-3 rounded border p-3">
+                <span>{{ item.alert_title }} · {{ item.state }} · {{ item.creation }}</span>
+                <Button v-if="['Pending', 'Uncertain', 'Prepared'].includes(item.state)" :label="__('Check delivery')" @click="checkDelivery(item.name)" />
+                <Button v-if="['Uncertain', 'Prepared'].includes(item.state)" :label="__('I checked the receiver: mark reviewed')" @click="checkDelivery(item.name, true)" />
+            </div>
+        </section>
 	</div>
 </template>

@@ -96,6 +96,10 @@ function testSendAlert() {
 		alert.doc.query = props.query.doc.name
 	}
 	return alert.call('test_alert').then(() => {
+        if (alert.doc.channel === 'Workflow') {
+            toast.success(__('Webhook request recorded'), {description: __('Check receiver acceptance in Alert delivery settings. This does not confirm signature verification or downstream work.')})
+            return
+        }
 		toast.success(__('Alert Sent'), {
 			description: __(`Alert "{0}" has been sent.`, alert.doc.title),
 		})
@@ -183,7 +187,7 @@ function toggleAlert() {
 								{ label: __('Email'), value: 'Email' },
 								{ label: __('Channel message'), value: 'Telegram' },
 								{ label: __('In-app notification'), value: 'Notify' },
-								{ label: __('Send to workflow'), value: 'Workflow' },
+								{ label: __('Signed webhook'), value: 'Workflow' },
 							]"
 						/>
 						<FormControl

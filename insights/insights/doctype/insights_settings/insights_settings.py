@@ -47,6 +47,13 @@ class InsightsSettings(Document):
         workflow_webhook_url: DF.Data | None
     # end: auto-generated types
 
+    def validate(self):
+        # Only the signing setup endpoints change this binding. A stale settings
+        # form must not erase a newly created policy when another field is saved.
+        self.webhook_signing_policy_ref = frappe.db.get_single_value(
+            "Insights Settings", "webhook_signing_policy_ref", cache=False
+        ) or ""
+
     @frappe.whitelist()
     def update_settings(self, settings: dict | str):
         settings = frappe.parse_json(settings)

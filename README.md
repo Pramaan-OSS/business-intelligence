@@ -74,3 +74,24 @@ branding are its own; the project it was built from is credited below.
 This product is built on [Frappe Insights](https://github.com/frappe/insights), an open-source
 business intelligence tool by Frappe Technologies, licensed under the GNU Affero General Public
 License v3.0. `LICENSE-ORIGINAL` carries the original licence text.
+
+### Signed alert webhooks (not yet live-verified)
+
+An Insights Admin configures the public HTTPS receiver in Settings → Alert delivery,
+then creates a signing policy. Copy the signing secret to the receiver before
+sending; it is shown once and is never stored by this app. The receiver verifies
+Standard Webhooks signatures. Revocation prevents new dispatches but cannot recall
+an event already dispatched. Existing webhook targets need this signing setup.
+
+Choose Signed webhook for the alert's channel. The versioned payload and query
+permissions remain the same. Each delivery stores its event, fixed payload and
+job reference before sending. Check its state in Alert delivery settings:
+Accepted confirms HTTP acceptance only, not signature verification or downstream
+work. Pending and uncertain events are never dispatched again automatically.
+Check the receiver before marking an uncertain outcome reviewed; this allows
+future alert windows and does not resend the recorded event.
+
+Offline checks use `PRAMAAN_FAKE=1`. `PRAMAAN_FAKE_WEBHOOK` can select `success`
+(the default fixture), `refused`, `unavailable`, `uncertain`, `pending` or `failed`.
+These fixtures have no network transport; an empty key continues to prevent
+requests. No live webhook has been verified by this adoption.

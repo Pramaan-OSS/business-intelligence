@@ -42,3 +42,8 @@ class FakeAlertClient:
             raise self.send_error
         self.workflow_calls.append({"url": url, "body": body})
         return {"status": "succeeded"}
+
+    def run(self, capability, inputs, *, idempotency_key=None):
+        assert capability == "workflow.webhook.signed-call"
+        self.call_workflow(url=inputs["url"], body=inputs["payload"], idempotency_key=idempotency_key)
+        return {"status": "accepted", "eventId": inputs["eventId"], "receivedAt": "2026-10-26T00:00:00Z"}

@@ -43,11 +43,15 @@ def workflow_alert():
 
 
 def set_settings(**values):
+    if "workflow_webhook_url" in values:
+        values.setdefault("webhook_signing_policy_ref", "fixture-policy" if values["workflow_webhook_url"] else "")
     settings = frappe.get_single("Insights Settings")
     was = {key: settings.get(key) for key in values}
     for key, value in values.items():
         settings.set(key, value)
     settings.save(ignore_permissions=True)
+    if "webhook_signing_policy_ref" in values:
+        frappe.db.set_single_value("Insights Settings", "webhook_signing_policy_ref", values["webhook_signing_policy_ref"])
     return was
 
 

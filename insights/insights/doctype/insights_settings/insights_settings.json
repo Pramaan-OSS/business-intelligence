@@ -30,7 +30,8 @@
   "allow_subquery",
   "auto_execute_query",
   "query_result_expiry",
-  "query_result_limit"
+  "query_result_limit",
+  "webhook_signing_policy_ref"
  ],
  "fields": [
   {
@@ -116,7 +117,7 @@
   },
   {
    "fieldname": "workflow_webhook_url",
-   "fieldtype": "Data",
+   "fieldtype": "Small Text",
    "label": "Workflow Address"
   },
   {
@@ -178,6 +179,14 @@
    "fieldname": "max_execution_time",
    "fieldtype": "Int",
    "label": "Max Execution Time (Seconds)"
+  },
+  {
+   "fieldname": "webhook_signing_policy_ref",
+   "fieldtype": "Small Text",
+   "label": "Webhook signing policy",
+   "read_only": 1,
+   "hidden": 1,
+   "permlevel": 1
   }
  ],
  "index_web_pages_for_search": 1,

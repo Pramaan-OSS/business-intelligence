@@ -118,10 +118,13 @@ class InsightsAlert(Document):
         missing = {
             "Telegram": ("telegram_account_id", _("Channel alerts are not set up yet. Connect a channel in Settings.")),
             "Notify": ("notify_subscriber_id", _("In-app alerts are not set up yet. Add the notification subscriber in Settings.")),
-            "Workflow": ("workflow_webhook_url", _("Workflow delivery is not set up yet. Add the workflow address in Settings.")),
+            "Workflow": ("workflow_webhook_url", _("Signed webhook delivery is not set up yet. Add the receiver address in Settings.")),
         }[self.channel]
         if not settings.get(missing[0]):
             frappe.throw(missing[1])
+
+        if self.channel == "Workflow" and not settings.get("webhook_signing_policy_ref"):
+            frappe.throw(_("Set up a signing policy in Alert delivery settings first."))
 
     def has_query_permission(self):
         """Whether the user this alert runs as may read its query.
@@ -169,10 +172,12 @@ class InsightsAlert(Document):
             self.send_telegram_alert(message)
         if self.channel == "Notify":
             self.send_notify_alert(message)
+        delivery_result = None
         if self.channel == "Workflow":
-            self.send_workflow_alert(message, context)
+            delivery_result = self.send_workflow_alert(message, context)
 
         self.db_set("last_execution", now_datetime(), update_modified=False)
+        return delivery_result
 
     @staticmethod
     def send_key():
@@ -207,13 +212,12 @@ class InsightsAlert(Document):
             frappe.throw(str(e) if e.args else _("Notification delivery failed"))
 
     def send_workflow_alert(self, message, context):
-        """Hand the alert to the owner's connected workflow account.
+        """Send the versioned alert payload using a configured signing policy.
 
         The payload keeps its versioned shape, so a receiver that already
-        parses it keeps parsing it. The workflow account does the rest; this
-        call ends when the hand-off is accepted, not when the workflow ends.
+        parses it keeps parsing it. A pending delivery is checked by reading its saved job; this call never
+        repeats an uncertain dispatch.
         """
-        settings = frappe.get_single("Insights Settings")
         payload = {
             "version": WEBHOOK_PAYLOAD_VERSION,
             "event": "insights_alert",
@@ -227,14 +231,11 @@ class InsightsAlert(Document):
                 "triggered_at": get_datetime_str(now_datetime()),
             },
         }
+        from insights.signed_webhooks import deliver
         try:
-            get_client().call_workflow(
-                url=settings.workflow_webhook_url,
-                body=payload,
-                idempotency_key=self.send_key(),
-            )
-        except PramaanError as e:
-            frappe.throw(str(e) if e.args else _("Workflow delivery failed"))
+            return deliver(self, payload)
+        except PramaanError as error:
+            frappe.throw(str(error))
 
     def get_author_email(self):
         """The reply-to address, or None. A mail without a reply-to is better than no mail."""
@@ -366,7 +367,7 @@ class InsightsAlert(Document):
 
     @frappe.whitelist(methods=["POST"])
     def test_alert(self):
-        self.send_alert(force=True)
+        return self.send_alert(force=True)
 
 
 def send_alerts():

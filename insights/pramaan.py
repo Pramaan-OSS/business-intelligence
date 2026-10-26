@@ -10,6 +10,7 @@ import copy
 import json
 import math
 import os
+import re
 import time
 from dataclasses import dataclass
 from email.utils import parseaddr
@@ -159,7 +160,7 @@ SCHEMA_KEYS = frozenset({"type", "properties", "required", "additionalProperties
 SCHEMA_TYPES = frozenset({"object", "array", "string", "number", "integer", "boolean", "null"})
 SCHEMA_BOUNDS = frozenset({"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
     "minLength", "maxLength", "minItems", "maxItems"})
-UNAVAILABLE_CODES = frozenset({"upstream_unavailable", "not_available_yet", "not_available",
+UNAVAILABLE_CODES = frozenset({"not_found", "upstream_unavailable", "not_available_yet", "not_available",
     "capability_unavailable", "not_implemented", "unsupported_capability"})
 
 
@@ -335,14 +336,16 @@ class PramaanClient:
         "social.connect.telegram.code.create", "social.connect.telegram.code.check",
         "social.connect.telegram.chat.connect", "social.accounts.list",
         "social.post.publish",
-        "workflow.webhook.call",
+        "workflow.webhook.call", "workflow.webhook.signed-call",
+        "workflow.webhook.signing-policy.create", "workflow.webhook.signing-policy.delete",
         "apps.catalog.search", "apps.connection.start", "apps.connections.list",
         "apps.request.read", "apps.action.execute",
         "web.read",
     })
     ACTIONS = frozenset({
         "email.send", "notify.message.send", "social.post.publish",
-        "workflow.webhook.call",
+        "workflow.webhook.call", "workflow.webhook.signed-call",
+        "workflow.webhook.signing-policy.create", "workflow.webhook.signing-policy.delete",
         "social.connect.telegram.code.create", "social.connect.telegram.chat.connect",
         "apps.connection.start", "apps.action.execute",
     })
@@ -371,6 +374,10 @@ class PramaanClient:
     @staticmethod
     def _fake(method, url, headers, body):
         # Explicit local fixture mode has no network transport or outside effects.
+        from insights.signed_webhook_fake import adoption_transport
+        adoption = adoption_transport(method, url, headers, body)
+        if adoption is not None:
+            return adoption
         path = urlparse(url).path.rsplit("/", 1)[-1]
         if method == "POST" and path == "email.send":
             return 200, {"status": "queued", "ref": "fixture-email-0001"}
@@ -530,7 +537,7 @@ class PramaanClient:
                 raise PramaanError("invalid_response")
             self._sleep(2)
             result = self.job(job_id)
-        raise PramaanError("job_pending", uncertain=capability in self.ACTIONS)
+        raise PramaanError("job_pending", uncertain=capability in self.ACTIONS, job_id=job_id)
 
     # Typed methods for this app's calls. Each validates only what the platform
     # requires; private details stay inside this module.
@@ -748,3 +755,21 @@ def get_client() -> PramaanClient:
 def set_client(client):
     global _client
     _client = client
+
+
+def signed_webhook_inputs(url, payload, policy_ref, event_id):
+    """Validate the public delivery contract before any external effect."""
+    parsed = urlparse(url or '')
+    if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.fragment or len(url) > 2048:
+        raise PramaanError('invalid_request')
+    if not isinstance(payload, dict) or not isinstance(policy_ref, str) or not policy_ref:
+        raise PramaanError('invalid_request')
+    if not isinstance(event_id, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', event_id):
+        raise PramaanError('invalid_request')
+    try:
+        size = len(json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(',', ':')).encode())
+    except (TypeError, ValueError):
+        raise PramaanError('invalid_request') from None
+    if size > 1024 * 1024:
+        raise PramaanError('payload_too_large')
+    return {'url': url, 'payload': payload, 'signaturePolicyRef': policy_ref, 'eventId': event_id}

@@ -1,0 +1,84 @@
+{
+ "doctype": "DocType",
+ "name": "Insights Webhook Delivery",
+ "module": "Insights",
+ "autoname": "hash",
+ "engine": "InnoDB",
+ "field_order": [
+  "event_key",
+  "event_id",
+  "alert",
+  "receiver_url",
+  "policy_ref",
+  "payload",
+  "job_ref",
+  "state",
+  "reviewed_by"
+ ],
+ "fields": [
+  {
+   "fieldname": "event_key",
+   "fieldtype": "Data",
+   "label": "Delivery window",
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "event_id",
+   "fieldtype": "Data",
+   "label": "Event",
+   "unique": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "alert",
+   "fieldtype": "Data",
+   "label": "Alert"
+  },
+  {
+   "fieldname": "receiver_url",
+   "fieldtype": "Small Text",
+   "label": "Receiver"
+  },
+  {
+   "fieldname": "policy_ref",
+   "fieldtype": "Small Text",
+   "label": "Signing policy"
+  },
+  {
+   "fieldname": "payload",
+   "fieldtype": "Long Text",
+   "label": "Payload"
+  },
+  {
+   "fieldname": "job_ref",
+   "fieldtype": "Small Text",
+   "label": "Job"
+  },
+  {
+   "fieldname": "state",
+   "fieldtype": "Select",
+   "label": "State",
+   "options": "Prepared\nPending\nAccepted\nRefused\nUncertain\nReviewed",
+   "default": "Prepared"
+  },
+  {
+   "fieldname": "reviewed_by",
+   "fieldtype": "Link",
+   "label": "Reviewed by",
+   "options": "User"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "Insights Admin",
+   "read": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC"
+}
